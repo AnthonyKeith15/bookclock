@@ -93,6 +93,36 @@ WEATHER_GLYPHS = {
     96: ("\uf76c", "\uf76c", "Thunderstorm"),
     99: ("\uf76c", "\uf76c", "Thunderstorm"),
 }
+WEATHER_FALLBACK_GLYPHS = {
+    0: ("\u2600", "\u263e"),
+    1: ("\u26c5", "\u2601"),
+    2: ("\u26c5", "\u2601"),
+    3: ("\u2601", "\u2601"),
+    45: ("\u224b", "\u224b"),
+    48: ("\u224b", "\u224b"),
+    51: ("\u2614", "\u2614"),
+    53: ("\u2614", "\u2614"),
+    55: ("\u2614", "\u2614"),
+    56: ("\u2614", "\u2614"),
+    57: ("\u2614", "\u2614"),
+    61: ("\u2614", "\u2614"),
+    63: ("\u2614", "\u2614"),
+    65: ("\u2614", "\u2614"),
+    66: ("\u2614", "\u2614"),
+    67: ("\u2614", "\u2614"),
+    71: ("\u2744", "\u2744"),
+    73: ("\u2744", "\u2744"),
+    75: ("\u2744", "\u2744"),
+    77: ("\u2744", "\u2744"),
+    80: ("\u2614", "\u2614"),
+    81: ("\u2614", "\u2614"),
+    82: ("\u2614", "\u2614"),
+    85: ("\u2744", "\u2744"),
+    86: ("\u2744", "\u2744"),
+    95: ("\u26a1", "\u26a1"),
+    96: ("\u26a1", "\u26a1"),
+    99: ("\u26a1", "\u26a1"),
+}
 
 
 def load_palette(path=None):
@@ -148,6 +178,13 @@ def weather_icon(weather_code, is_day):
         weather_code, ("\uf72e", "\uf72e", "Wind")
     )
     return (day_glyph if is_day else night_glyph), description
+
+
+def weather_fallback_icon(weather_code, is_day):
+    day_glyph, night_glyph = WEATHER_FALLBACK_GLYPHS.get(
+        weather_code, ("\u224b", "\u224b")
+    )
+    return day_glyph if is_day else night_glyph
 
 
 def fetch_weather():
@@ -341,8 +378,8 @@ class LiteratureClock:
         if icon_family:
             self.weather_icon_font = tkfont.Font(root=root, family=icon_family, size=21)
         else:
-            logging.warning("Font Awesome is unavailable; weather will use text labels")
-        self.weather_fallback_font = tkfont.Font(root=root, family=footer_family, size=17)
+            logging.warning("Font Awesome is unavailable; weather will use Unicode symbols")
+        self.weather_fallback_font = tkfont.Font(root=root, family=footer_family, size=21)
         self.weather_temperature_font = tkfont.Font(root=root, family=quote_family, size=20)
         self.weather_icon_label = tk.Label(
             self.weather_widget, bg=self.colors["background"], fg=self.colors["muted"],
@@ -359,8 +396,8 @@ class LiteratureClock:
             font=self.weather_temperature_font, borderwidth=0,
         )
         self.weather_widget.place_forget()
-        root.bind("<ButtonPress-1>", self.begin_press)
-        root.bind("<ButtonRelease-1>", self.end_press)
+        root.bind_all("<ButtonPress-1>", self.begin_press)
+        root.bind_all("<ButtonRelease-1>", self.end_press)
         root.bind("<space>", self.next_quote)
         root.bind("<Escape>", self.close)
         root.bind("<KeyPress-q>", self.close)
@@ -404,11 +441,14 @@ class LiteratureClock:
         self.root.after(WEATHER_REFRESH_MS, self.refresh_weather)
 
     def update_weather(self, reading):
-        glyph, description = weather_icon(reading["weather_code"], reading["is_day"])
+        glyph, _description = weather_icon(reading["weather_code"], reading["is_day"])
         if self.weather_icon_font:
             self.weather_icon_label.configure(text=glyph, font=self.weather_icon_font)
         else:
-            self.weather_icon_label.configure(text=description, font=self.weather_fallback_font)
+            self.weather_icon_label.configure(
+                text=weather_fallback_icon(reading["weather_code"], reading["is_day"]),
+                font=self.weather_fallback_font,
+            )
         self.weather_temperature_label.configure(
             text=f"{round(reading['temperature'])}\N{DEGREE SIGN}"
         )

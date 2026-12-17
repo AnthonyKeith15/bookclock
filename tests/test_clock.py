@@ -102,6 +102,8 @@ class ClockTests(unittest.TestCase):
     def test_weather_glyphs_match_wmo_codes(self):
         self.assertEqual(clock.weather_icon(0, 1), ("\uf185", "Clear"))
         self.assertEqual(clock.weather_icon(0, 0), ("\uf186", "Clear"))
+        self.assertEqual(clock.weather_fallback_icon(0, 1), "\u2600")
+        self.assertEqual(clock.weather_fallback_icon(0, 0), "\u263e")
         self.assertEqual(clock.weather_icon(2, 1), ("\uf6c4", "Partly cloudy"))
         self.assertEqual(clock.weather_icon(2, 0), ("\uf6c3", "Partly cloudy"))
         expected = {
@@ -249,7 +251,7 @@ class ClockTests(unittest.TestCase):
             self.assertEqual(app.weather_icon_font.actual("family"), "Font Awesome 6 Free Solid")
             self.assertEqual(app.weather_icon_font.cget("size"), 21)
             self.assertEqual(app.weather_temperature_font.cget("size"), 20)
-            self.assertEqual(app.weather_fallback_font.cget("size"), 17)
+            self.assertEqual(app.weather_fallback_font.cget("size"), 21)
             self.assertEqual(after.call_args.args[0], 29550)
             self.assertEqual(app.text.get("1.0", "end-1c"), "Before\nNoon after")
             self.assertEqual((app.text.cget("spacing2"), app.text.cget("spacing3")), (13, 18))
@@ -286,7 +288,7 @@ class ClockTests(unittest.TestCase):
             app.update_weather({
                 "temperature": 72.4, "low": 54.2, "weather_code": 3, "is_day": 1,
             })
-            self.assertEqual(app.weather_icon_label.cget("text"), "Cloudy")
+            self.assertEqual(app.weather_icon_label.cget("text"), "\u2601")
             self.assertEqual(
                 app.weather_icon_label.cget("font"), str(app.weather_fallback_font)
             )

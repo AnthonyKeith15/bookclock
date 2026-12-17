@@ -68,8 +68,8 @@ cp fonts/fa-solid-900.ttf ~/.local/share/fonts/
 fc-cache -f
 ```
 
-The widget falls back to a plain-text condition when the icon font is
-unavailable.
+If Font Awesome is unavailable, the widget uses Unicode weather symbols,
+including a sun symbol for clear daytime conditions.
 
 ## Raspberry Pi installation
 
