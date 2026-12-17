@@ -1,0 +1,6 @@
+upstream-repo/
+extra_quotes.csv
+__pycache__/
+.venv/
+.vscode/
+weather_cache.json

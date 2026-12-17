@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Display a literary quotation for the current minute."""
+
+import argparse
+import ctypes
+import ctypes.util
+from datetime import datetime
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import queue
+import random
+import re
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import font as tkfont
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+
+ROOT = Path(__file__).resolve().parent
+FONT_FILES = (
+    ROOT / "fonts" / "LibreBaskerville-Regular.ttf",
+    ROOT / "fonts" / "LibreBaskerville-Bold.ttf",
+)
+ICON_FONT_FILE = ROOT / "fonts" / "fa-solid-900.ttf"
+LATITUDE = 33.44838
+LONGITUDE = -112.07404
+TEMP_UNIT = "fahrenheit"
+WEATHER_CACHE_FILE = ROOT / "weather_cache.json"
+WEATHER_REFRESH_MS = 45 * 60 * 1000
+WEATHER_TIMEOUT_SECONDS = 5
+BREAKS = re.compile(r"<br\s*/?\s*>", re.IGNORECASE)
+BACKGROUND = "#EFE9D8"
+FOREGROUND = "#2B2623"
+ACCENT = "#C23B6B"
+MUTED = "#6E655F"
+WEATHER_GLYPHS = {
+    0: ("\uf185", "\uf186", "Clear"),
+    1: ("\uf6c4", "\uf6c3", "Partly cloudy"),
+    2: ("\uf6c4", "\uf6c3", "Partly cloudy"),
+    3: ("\uf0c2", "\uf0c2", "Cloudy"),
+    45: ("\uf75f", "\uf75f", "Fog"),
+    48: ("\uf75f", "\uf75f", "Fog"),
+    51: ("\uf73d", "\uf73d", "Drizzle"),
+    53: ("\uf73d", "\uf73d", "Drizzle"),
+    55: ("\uf73d", "\uf73d", "Drizzle"),
+    56: ("\uf73d", "\uf73d", "Drizzle"),
+    57: ("\uf73d", "\uf73d", "Drizzle"),
+    61: ("\uf73d", "\uf73d", "Rain"),
+    63: ("\uf73d", "\uf73d", "Rain"),
+    65: ("\uf740", "\uf740", "Heavy rain"),
+    66: ("\uf740", "\uf740", "Heavy rain"),
+    67: ("\uf740", "\uf740", "Heavy rain"),
+    71: ("\uf2dc", "\uf2dc", "Snow"),
+    73: ("\uf2dc", "\uf2dc", "Snow"),
+    75: ("\uf2dc", "\uf2dc", "Snow"),
+    77: ("\uf2dc", "\uf2dc", "Snow"),
+    80: ("\uf73d", "\uf73d", "Rain"),
+    81: ("\uf73d", "\uf73d", "Rain"),
+    82: ("\uf740", "\uf740", "Heavy rain"),
+    85: ("\uf2dc", "\uf2dc", "Snow"),
+    86: ("\uf2dc", "\uf2dc", "Snow"),
+    95: ("\uf76c", "\uf76c", "Thunderstorm"),
+    96: ("\uf76c", "\uf76c", "Thunderstorm"),
+    99: ("\uf76c", "\uf76c", "Thunderstorm"),
+}
+
+
+def _register_private_font(path):
+    if sys.platform == "win32":
+        add_font = ctypes.WinDLL("gdi32", use_last_error=True).AddFontResourceExW
+        add_font.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_void_p]
+        add_font.restype = ctypes.c_int
+        if not add_font(str(path), 0x10, None):
+            raise OSError(f"Cannot load font: {path}")
+    elif sys.platform.startswith("linux"):
+        library = ctypes.util.find_library("fontconfig")
+        if not library:
+            raise OSError("Fontconfig library not found")
+        fontconfig = ctypes.CDLL(library)
+        fontconfig.FcConfigGetCurrent.argtypes = []
+        fontconfig.FcConfigGetCurrent.restype = ctypes.c_void_p
+        fontconfig.FcConfigAppFontAddFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        fontconfig.FcConfigAppFontAddFile.restype = ctypes.c_int
+        config = fontconfig.FcConfigGetCurrent()
+        if not config or not fontconfig.FcConfigAppFontAddFile(config, os.fsencode(path)):
+            raise OSError(f"Cannot load font: {path}")
+    else:
+        raise OSError(f"Private font loading is not supported on {sys.platform}")
+
+
+def weather_icon(weather_code, is_day):
+    day_glyph, night_glyph, description = WEATHER_GLYPHS.get(
+        weather_code, ("\uf72e", "\uf72e", "Wind")
+    )
+    return (day_glyph if is_day else night_glyph), description
+
+
+def fetch_weather():
+    parameters = urlencode({
+        "latitude": LATITUDE,
+        "longitude": LONGITUDE,
+        "current": "temperature_2m,weather_code,is_day",
+        "daily": "temperature_2m_min",
+        "temperature_unit": TEMP_UNIT,
+        "timezone": "auto",
+    })
+    with urlopen(
+        f"https://api.open-meteo.com/v1/forecast?{parameters}",
+        timeout=WEATHER_TIMEOUT_SECONDS,
+    ) as response:
+        payload = json.load(response)
+    current = payload["current"]
+    daily_minimums = payload["daily"]["temperature_2m_min"]
+    if not isinstance(daily_minimums, list) or not daily_minimums:
+        raise ValueError("Invalid daily weather response")
+    temperature = current["temperature_2m"]
+    weather_code = current["weather_code"]
+    is_day = current["is_day"]
+    low = daily_minimums[0]
+    if (
+        isinstance(temperature, bool)
+        or not isinstance(temperature, (int, float))
+        or not math.isfinite(temperature)
+        or isinstance(low, bool)
+        or not isinstance(low, (int, float))
+        or not math.isfinite(low)
+        or isinstance(weather_code, bool)
+        or not isinstance(weather_code, int)
+        or isinstance(is_day, bool)
+        or not isinstance(is_day, int)
+        or is_day not in (0, 1)
+    ):
+        raise ValueError("Invalid current weather response")
+    return {
+        "latitude": LATITUDE,
+        "longitude": LONGITUDE,
+        "temperature_unit": TEMP_UNIT,
+        "temperature": temperature,
+        "low": low,
+        "weather_code": weather_code,
+        "is_day": is_day,
+    }
+
+
+def load_weather_cache():
+    try:
+        with WEATHER_CACHE_FILE.open(encoding="utf-8") as source:
+            reading = json.load(source)
+        if (
+            not isinstance(reading, dict)
+            or reading["latitude"] != LATITUDE
+            or reading["longitude"] != LONGITUDE
+            or reading["temperature_unit"] != TEMP_UNIT
+            or isinstance(reading["temperature"], bool)
+            or not isinstance(reading["temperature"], (int, float))
+            or not math.isfinite(reading["temperature"])
+            or (
+                "low" in reading
+                and (
+                    isinstance(reading["low"], bool)
+                    or not isinstance(reading["low"], (int, float))
+                    or not math.isfinite(reading["low"])
+                )
+            )
+            or isinstance(reading["weather_code"], bool)
+            or not isinstance(reading["weather_code"], int)
+            or isinstance(reading["is_day"], bool)
+            or not isinstance(reading["is_day"], int)
+            or reading["is_day"] not in (0, 1)
+        ):
+            return None
+        return reading
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return None
+
+
+def load_fonts():
+    for path in FONT_FILES:
+        if not path.is_file():
+            raise FileNotFoundError(f"Font file missing: {path}")
+    for path in FONT_FILES:
+        _register_private_font(path)
+    if ICON_FONT_FILE.is_file():
+        try:
+            _register_private_font(ICON_FONT_FILE)
+        except OSError:
+            pass
+
+
+def clean_text(text):
+    return BREAKS.sub("\n", text)
+
+
+def fallback_quote(minute):
+    return {
+        "quote_first": "It is ",
+        "quote_time_case": minute,
+        "quote_last": ".",
+        "title": "",
+        "author": "",
+    }
+
+
+def load_quotes(minute, times_dir=ROOT / "times"):
+    path = times_dir / f"{minute.replace(':', '_')}.json"
+    try:
+        with path.open(encoding="utf-8") as source:
+            quotes = json.load(source)
+    except FileNotFoundError:
+        return [fallback_quote(minute)]
+    except (OSError, json.JSONDecodeError, UnicodeError) as error:
+        logging.error("Cannot load %s: %s", path, error)
+        return [fallback_quote(minute)]
+    required = ("quote_first", "quote_time_case", "quote_last", "title", "author")
+    if not isinstance(quotes, list) or any(
+        not isinstance(quote, dict)
+        or any(not isinstance(quote.get(key), str) for key in required)
+        for quote in quotes
+    ):
+        logging.error("Invalid quote data in %s", path)
+        return [fallback_quote(minute)]
+    return quotes or [fallback_quote(minute)]
+
+
+class LiteratureClock:
+    def __init__(self, root, fullscreen=False, times_dir=ROOT / "times"):
+        self.root = root
+        self.times_dir = times_dir
+        self.minute = None
+        self.quotes = []
+        self.index = 0
+        self.tap_times = []
+        root.title("Literature Clock")
+        x = max(0, (root.winfo_screenwidth() - 1024) // 2)
+        y = max(0, (root.winfo_screenheight() - 600) // 2)
+        root.geometry(f"1024x600+{x}+{y}")
+        root.resizable(False, False)
+        root.configure(bg=BACKGROUND, cursor="none" if fullscreen else "")
+        if fullscreen:
+            root.overrideredirect(True)
+            root.after_idle(root.focus_force)
+
+        families = {family.casefold(): family for family in tkfont.families(root)}
+        if "libre baskerville" not in families:
+            logging.warning("Libre Baskerville is unavailable; using Georgia instead")
+        quote_family = families.get("libre baskerville", "Georgia")
+        self.body_font = tkfont.Font(root=root, family=quote_family, size=26)
+        self.highlight_font = tkfont.Font(root=root, family=quote_family, size=30, weight="bold")
+        footer_family = next(
+            (families[name.casefold()] for name in ("Segoe UI", "DejaVu Sans", "Helvetica")
+             if name.casefold() in families),
+            tkfont.nametofont("TkDefaultFont", root=root).actual("family"),
+        )
+        self.footer_font = tkfont.Font(root=root, family=footer_family, size=13)
+        self.text = tk.Text(
+            root, wrap="word", bg=BACKGROUND, fg=FOREGROUND, font=self.body_font,
+            borderwidth=0, highlightthickness=0, padx=0, pady=0,
+            spacing2=13, spacing3=18,
+            insertwidth=0, takefocus=False, cursor="none" if fullscreen else "arrow",
+        )
+        self.text.tag_configure("time", foreground=ACCENT, font=self.highlight_font)
+        self.text.place(x=48, y=48, width=928, height=440)
+        self.footer = tk.Label(
+            root, bg=BACKGROUND, fg=MUTED, font=self.footer_font, anchor="w",
+            justify="left", wraplength=928,
+        )
+        self.footer.place(x=48, y=505, width=928, height=65)
+        self.weather_results = queue.Queue()
+        self.weather_icon_font = None
+        self.weather_widget = tk.Frame(root, bg=BACKGROUND, borderwidth=0, takefocus=False)
+        icon_families = {family.casefold(): family for family in tkfont.families(root)}
+        icon_family = icon_families.get("font awesome 6 free solid")
+        if icon_family:
+            self.weather_icon_font = tkfont.Font(root=root, family=icon_family, size=21)
+        self.weather_fallback_font = tkfont.Font(root=root, family=footer_family, size=17)
+        self.weather_temperature_font = tkfont.Font(root=root, family=quote_family, size=20)
+        self.weather_icon_label = tk.Label(
+            self.weather_widget, bg=BACKGROUND, fg=MUTED,
+            font=self.weather_fallback_font, borderwidth=0,
+        )
+        self.weather_icon_label.pack(side="left", padx=(0, 7))
+        self.weather_temperature_label = tk.Label(
+            self.weather_widget, bg=BACKGROUND, fg=MUTED,
+            font=self.weather_temperature_font, borderwidth=0,
+        )
+        self.weather_temperature_label.pack(side="left")
+        self.weather_low_label = tk.Label(
+            self.weather_widget, bg=BACKGROUND, fg=MUTED,
+            font=self.weather_temperature_font, borderwidth=0,
+        )
+        self.weather_widget.place_forget()
+        root.bind("<Button-1>", self.handle_tap)
+        root.bind("<space>", self.next_quote)
+        root.bind("<Escape>", self.close)
+        root.bind("<KeyPress-q>", self.close)
+        root.bind("<KeyPress-Q>", self.close)
+        self.tick()
+
+    def start_weather(self):
+        cached = load_weather_cache()
+        if cached:
+            self.update_weather(cached)
+        self.fetch_weather_in_background()
+        self.root.after(250, self.poll_weather_results)
+        self.root.after(WEATHER_REFRESH_MS, self.refresh_weather)
+
+    def fetch_weather_in_background(self):
+        def fetch():
+            try:
+                reading = fetch_weather()
+                try:
+                    WEATHER_CACHE_FILE.write_text(
+                        json.dumps(reading), encoding="utf-8"
+                    )
+                except OSError:
+                    pass
+                self.weather_results.put(reading)
+            except (OSError, ValueError, KeyError, TypeError, OverflowError):
+                pass
+
+        threading.Thread(target=fetch, name="weather-fetch", daemon=True).start()
+
+    def poll_weather_results(self):
+        try:
+            while True:
+                self.update_weather(self.weather_results.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(250, self.poll_weather_results)
+
+    def refresh_weather(self):
+        self.fetch_weather_in_background()
+        self.root.after(WEATHER_REFRESH_MS, self.refresh_weather)
+
+    def update_weather(self, reading):
+        glyph, description = weather_icon(reading["weather_code"], reading["is_day"])
+        if self.weather_icon_font:
+            self.weather_icon_label.configure(text=glyph, font=self.weather_icon_font)
+        else:
+            self.weather_icon_label.configure(text=description, font=self.weather_fallback_font)
+        self.weather_temperature_label.configure(
+            text=f"{round(reading['temperature'])}\N{DEGREE SIGN}"
+        )
+        low = reading.get("low")
+        if low is None:
+            self.weather_low_label.pack_forget()
+        else:
+            self.weather_low_label.configure(text=f"| {round(low)}\N{DEGREE SIGN}")
+            self.weather_low_label.pack(side="left", padx=(10, 0))
+        self.root.update_idletasks()
+        footer_width = max(1, 928 - self.weather_widget.winfo_reqwidth() - 16)
+        self.footer.configure(wraplength=footer_width)
+        self.footer.place_configure(width=footer_width)
+        self.root.update_idletasks()
+        footer_text_bottom = self.footer.winfo_y() + (
+            self.footer.winfo_height() + self.footer.winfo_reqheight()
+        ) // 2
+        self.weather_widget.place(
+            relx=1.0, rely=1.0, anchor="se", x=-48,
+            y=footer_text_bottom - self.root.winfo_height(),
+        )
+
+    def tick(self):
+        now = datetime.now()
+        minute = now.strftime("%H:%M")
+        if minute != self.minute:
+            self.minute = minute
+            self.quotes = load_quotes(minute, self.times_dir)
+            self.index = random.randrange(len(self.quotes))
+            self.render()
+        now = datetime.now()
+        delay = (
+            50 if now.strftime("%H:%M") != self.minute
+            else 60000 - (now.second * 1000 + now.microsecond // 1000) + 50
+        )
+        self.root.after(delay, self.tick)
+
+    def close(self, event=None):
+        self.root.destroy()
+
+    def handle_tap(self, event):
+        now = time.monotonic()
+        self.tap_times = [tap for tap in self.tap_times if now - tap <= 1.2]
+        self.tap_times.append(now)
+        if len(self.tap_times) == 3:
+            self.close()
+        else:
+            self.next_quote()
+
+    def next_quote(self, event=None):
+        self.index = (self.index + 1) % len(self.quotes)
+        self.render()
+
+    def render(self):
+        quote = self.quotes[self.index]
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("end", clean_text(quote["quote_first"]))
+        self.text.insert("end", clean_text(quote["quote_time_case"]), "time")
+        self.text.insert("end", clean_text(quote["quote_last"]))
+        self.text.configure(state="disabled")
+        self.root.update_idletasks()
+        for size in range(28, 0, -1):
+            self.body_font.configure(size=max(1, size - 2))
+            self.highlight_font.configure(size=size + 2)
+            self.root.update_idletasks()
+            height = self.text.count("1.0", "end", "update", "ypixels")
+            if height is not None and height <= self.text.winfo_height():
+                break
+        else:
+            logging.warning("Quote is too long to fit on screen at the minimum font size")
+        title, author = quote["title"], quote["author"]
+        self.footer.configure(text="  \u2022  ".join(part for part in (title, author) if part))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--fullscreen", dest="fullscreen", action="store_true", default=True)
+    display.add_argument("--windowed", dest="fullscreen", action="store_false")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
+    try:
+        load_fonts()
+    except OSError as error:
+        parser.exit(1, f"Error loading Libre Baskerville: {error}\n")
+    root = tk.Tk()
+    app = LiteratureClock(root, fullscreen=args.fullscreen)
+    app.start_weather()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
