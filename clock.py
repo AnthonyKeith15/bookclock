@@ -2,6 +2,7 @@
 """Display a literary quotation for the current minute."""
 
 import argparse
+import colorsys
 import ctypes
 import ctypes.util
 from datetime import datetime
@@ -35,6 +36,9 @@ WEATHER_CACHE_FILE = ROOT / "weather_cache.json"
 WEATHER_REFRESH_MS = 45 * 60 * 1000
 WEATHER_TIMEOUT_SECONDS = 5
 COLOR_HOLD_MS = 3000
+PICKER_WIDTH = 300
+PICKER_HEIGHT = 96
+HUE_HEIGHT = 24
 BREAKS = re.compile(r"<br\s*/?\s*>", re.IGNORECASE)
 HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}\Z")
 BACKGROUND = "#EFE9D8"
@@ -329,8 +333,10 @@ class LiteratureClock:
         self.palette_entries = {}
         self.palette_swatches = {}
         self.palette_selected_color = None
-        self.palette_rgb_vars = {}
-        self.setting_palette_rgb = False
+        self.palette_hue = 0.0
+        self.palette_saturation = 0.0
+        self.palette_value = 1.0
+        self.updating_from_picker = False
         root.title("Literature Clock")
         x = max(0, (root.winfo_screenwidth() - 1024) // 2)
         y = max(0, (root.winfo_screenheight() - 600) // 2)
@@ -508,7 +514,7 @@ class LiteratureClock:
 
         tk.Label(
             window,
-            text="Choose a color or enter a hex value (#RRGGBB). Changes preview immediately.",
+            text="Choose an item, then tap a color. Changes preview immediately.",
             bg=self.colors["background"], fg=self.colors["foreground"],
             font=self.footer_font, wraplength=480, justify="left",
         ).pack(fill="x", padx=16, pady=(16, 10))
@@ -570,25 +576,30 @@ class LiteratureClock:
             fg=self.colors["foreground"], font=self.footer_font,
         )
         self.palette_picker_title.pack(anchor="w", padx=8, pady=(6, 0))
-        self.palette_rgb_vars = {
-            channel: tk.IntVar(master=window, value=0)
-            for channel in ("Red", "Green", "Blue")
-        }
-        self.setting_palette_rgb = False
-        for channel, variable in self.palette_rgb_vars.items():
-            row = tk.Frame(picker, bg=self.colors["background"])
-            row.pack(fill="x", padx=8)
-            tk.Label(
-                row, text=channel, width=7, anchor="w",
-                bg=self.colors["background"], fg=self.colors["foreground"],
-                font=self.footer_font,
-            ).pack(side="left")
-            tk.Scale(
-                row, from_=0, to=255, orient="horizontal", showvalue=True,
-                variable=variable, command=self.update_palette_from_rgb,
-                length=380, highlightthickness=0, bg=self.colors["background"],
-                fg=self.colors["foreground"], troughcolor=self.colors["muted"],
-            ).pack(side="left", fill="x", expand=True)
+        self.color_canvas = tk.Canvas(
+            picker, width=PICKER_WIDTH, height=PICKER_HEIGHT,
+            highlightthickness=0, cursor="crosshair",
+        )
+        self.color_canvas.pack(padx=8, pady=(4, 4))
+        self.color_image = tk.PhotoImage(width=PICKER_WIDTH, height=PICKER_HEIGHT)
+        self.color_canvas.create_image(0, 0, image=self.color_image, anchor="nw")
+        for event in ("<Button-1>", "<B1-Motion>"):
+            self.color_canvas.bind(event, self.pick_saturation_value)
+
+        self.hue_canvas = tk.Canvas(
+            picker, width=PICKER_WIDTH, height=HUE_HEIGHT,
+            highlightthickness=0, cursor="crosshair",
+        )
+        self.hue_canvas.pack(padx=8, pady=(0, 8))
+        self.hue_image = tk.PhotoImage(width=PICKER_WIDTH, height=HUE_HEIGHT)
+        hue_row = "{" + " ".join(
+            self.hsv_hex(x / (PICKER_WIDTH - 1), 1, 1)
+            for x in range(PICKER_WIDTH)
+        ) + "}"
+        self.hue_image.put(" ".join([hue_row] * HUE_HEIGHT))
+        self.hue_canvas.create_image(0, 0, image=self.hue_image, anchor="nw")
+        for event in ("<Button-1>", "<B1-Motion>"):
+            self.hue_canvas.bind(event, self.pick_hue)
 
         actions = tk.Frame(window, bg=self.colors["background"])
         actions.pack(fill="x", padx=16, pady=(12, 16))
@@ -608,29 +619,69 @@ class LiteratureClock:
     def select_palette_color(self, name):
         self.palette_selected_color = name
         self.palette_picker_title.configure(
-            text=f"Adjust {name.replace('_', ' ')}"
+            text=f"Adjust {name.replace('_', ' ')}: choose hue below, then shade above"
         )
         value = self.colors[name].lstrip("#")
-        self.setting_palette_rgb = True
-        try:
-            for index, channel in enumerate(("Red", "Green", "Blue")):
-                self.palette_rgb_vars[channel].set(int(value[index * 2:index * 2 + 2], 16))
-        finally:
-            self.setting_palette_rgb = False
+        rgb = tuple(int(value[index:index + 2], 16) / 255 for index in (0, 2, 4))
+        self.palette_hue, self.palette_saturation, self.palette_value = colorsys.rgb_to_hsv(*rgb)
+        self.draw_palette_picker()
 
-    def update_palette_from_rgb(self, _value=None):
-        if self.setting_palette_rgb or not self.palette_selected_color:
-            return
-        value = "#{:02X}{:02X}{:02X}".format(
-            *(self.palette_rgb_vars[channel].get() for channel in ("Red", "Green", "Blue"))
+    @staticmethod
+    def hsv_hex(hue, saturation, value):
+        return "#{:02X}{:02X}{:02X}".format(
+            *(round(component * 255) for component in colorsys.hsv_to_rgb(hue, saturation, value))
         )
-        self.palette_entries[self.palette_selected_color].set(value)
+
+    def draw_palette_picker(self):
+        rows = []
+        for y in range(PICKER_HEIGHT):
+            value = 1 - y / (PICKER_HEIGHT - 1)
+            rows.append("{" + " ".join(
+                self.hsv_hex(self.palette_hue, x / (PICKER_WIDTH - 1), value)
+                for x in range(PICKER_WIDTH)
+            ) + "}")
+        self.color_image.put(" ".join(rows))
+        self.draw_palette_markers()
+
+    def draw_palette_markers(self):
+        self.color_canvas.delete("marker")
+        x = self.palette_saturation * (PICKER_WIDTH - 1)
+        y = (1 - self.palette_value) * (PICKER_HEIGHT - 1)
+        for radius, color in ((6, "black"), (4, "white")):
+            self.color_canvas.create_oval(
+                x - radius, y - radius, x + radius, y + radius,
+                outline=color, tags="marker",
+            )
+        self.hue_canvas.delete("marker")
+        x = self.palette_hue * (PICKER_WIDTH - 1)
+        self.hue_canvas.create_rectangle(
+            x - 2, 0, x + 2, HUE_HEIGHT - 1, outline="white", width=2, tags="marker"
+        )
+
+    def pick_hue(self, event):
+        self.palette_hue = max(0, min(PICKER_WIDTH - 1, event.x)) / (PICKER_WIDTH - 1)
+        self.draw_palette_picker()
+        self.apply_picker_color()
+
+    def pick_saturation_value(self, event):
+        self.palette_saturation = max(0, min(PICKER_WIDTH - 1, event.x)) / (PICKER_WIDTH - 1)
+        self.palette_value = 1 - max(0, min(PICKER_HEIGHT - 1, event.y)) / (PICKER_HEIGHT - 1)
+        self.draw_palette_markers()
+        self.apply_picker_color()
+
+    def apply_picker_color(self):
+        value = self.hsv_hex(self.palette_hue, self.palette_saturation, self.palette_value)
+        self.updating_from_picker = True
+        try:
+            self.palette_entries[self.palette_selected_color].set(value)
+        finally:
+            self.updating_from_picker = False
 
     def preview_palette_entry(self, name, variable):
         value = variable.get()
         if HEX_COLOR.fullmatch(value):
             self.apply_palette_color(name, value)
-            if name == self.palette_selected_color:
+            if name == self.palette_selected_color and not self.updating_from_picker:
                 self.select_palette_color(name)
 
     def validate_palette_entry(self, name, variable):
@@ -680,8 +731,9 @@ class LiteratureClock:
         self.palette_entries = {}
         self.palette_swatches = {}
         self.palette_selected_color = None
-        self.palette_rgb_vars = {}
-        self.setting_palette_rgb = False
+        self.color_image = None
+        self.hue_image = None
+        self.updating_from_picker = False
         return "break"
 
     def tick(self):

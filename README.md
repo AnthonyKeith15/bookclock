@@ -17,8 +17,8 @@ widget, and a Raspberry Pi installer.
   palette, Libre Baskerville typography, and automatic text sizing for long
   passages.
 - **Touch customization:** hold the display for three seconds to open a
-  four-color editor with hex fields and a color picker. Changes preview
-  immediately and are saved for the next launch.
+  four-color editor with a visual color picker and optional hex fields. Changes
+  preview immediately and are saved for the next launch.
 - **Optional weather:** current temperature, daily low, and condition icon
   from Open-Meteo. Fetches run in a background thread, refresh every 45
   minutes, and use a local cache when offline.
@@ -48,6 +48,10 @@ show normal window decorations.
 
 The clock uses the computer's local time. No third-party Python packages are
 required.
+
+In the color editor, select **Adjust** beside an item, choose a hue from the
+rainbow strip, then tap or drag in the color area to choose its shade. Hex
+fields are available for precise colors; **Restore defaults** resets the palette.
 
 ## Weather configuration
 

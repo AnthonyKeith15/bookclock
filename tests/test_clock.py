@@ -394,11 +394,31 @@ class ClockTests(unittest.TestCase):
             self.assertEqual(dialog.place_info()["anchor"], "center")
             self.assertEqual(set(app.palette_entries), set(clock.DEFAULT_COLORS))
             app.select_palette_color("accent")
-            for channel, component in (("Red", 171), ("Green", 205), ("Blue", 239)):
-                app.palette_rgb_vars[channel].set(component)
-            app.update_palette_from_rgb()
+            app.hue_canvas.event_generate("<ButtonPress-1>", x=0, y=10)
+            app.hue_canvas.event_generate("<ButtonRelease-1>", x=0, y=10)
+            app.color_canvas.event_generate(
+                "<ButtonPress-1>", x=clock.PICKER_WIDTH - 1, y=0
+            )
+            app.color_canvas.event_generate(
+                "<ButtonRelease-1>", x=clock.PICKER_WIDTH - 1, y=0
+            )
             root.update_idletasks()
+            self.assertEqual(app.text.tag_cget("time", "foreground"), "#FF0000")
+            self.assertEqual(app.palette_entries["accent"].get(), "#FF0000")
+            app.color_canvas.event_generate("<ButtonPress-1>", x=0, y=0)
+            app.color_canvas.event_generate("<ButtonRelease-1>", x=0, y=0)
+            self.assertEqual(app.colors["accent"], "#FFFFFF")
+            app.color_canvas.event_generate(
+                "<ButtonPress-1>", x=0, y=clock.PICKER_HEIGHT - 1
+            )
+            app.color_canvas.event_generate(
+                "<ButtonRelease-1>", x=0, y=clock.PICKER_HEIGHT - 1
+            )
+            self.assertEqual(app.colors["accent"], "#000000")
+            app.palette_entries["accent"].set("#ABCDEF")
             self.assertEqual(app.text.tag_cget("time", "foreground"), "#ABCDEF")
+            self.assertLessEqual(dialog.winfo_height(), 600)
+            self.assertLessEqual(dialog.winfo_width(), 1024)
             app.apply_palette_color("background", "#FFFFFF")
             app.apply_palette_color("foreground", "#112233")
             app.apply_palette_color("muted", "#445566")
@@ -413,6 +433,8 @@ class ClockTests(unittest.TestCase):
                 "accent": "#ABCDEF",
                 "muted": "#445566",
             })
+            app.restore_palette_defaults()
+            self.assertEqual(clock.load_palette(), clock.DEFAULT_COLORS)
             app.close_palette_editor()
             root.update_idletasks()
             self.assertFalse(dialog.winfo_exists())
