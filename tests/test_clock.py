@@ -389,6 +389,8 @@ class ClockTests(unittest.TestCase):
             root.update()
             app.open_palette_editor()
             root.update()
+            dialog = app.palette_window
+            self.assertTrue(dialog.attributes("-topmost"))
             self.assertEqual(set(app.palette_entries), set(clock.DEFAULT_COLORS))
             with mock.patch.object(
                 clock.colorchooser, "askcolor", return_value=((171, 205, 239), "#abcdef")
@@ -411,6 +413,8 @@ class ClockTests(unittest.TestCase):
                 "muted": "#445566",
             })
             app.close_palette_editor()
+            root.update_idletasks()
+            self.assertFalse(dialog.winfo_exists())
 
     def test_many_paragraphs_fit_with_requested_spacing(self):
         try:

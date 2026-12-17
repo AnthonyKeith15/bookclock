@@ -501,6 +501,7 @@ class LiteratureClock:
         window.configure(bg=self.colors["background"])
         window.resizable(False, False)
         window.transient(self.root)
+        window.attributes("-topmost", True)
         window.protocol("WM_DELETE_WINDOW", self.close_palette_editor)
         window.bind("<Escape>", lambda _event: self.close_palette_editor())
 
@@ -574,8 +575,11 @@ class LiteratureClock:
         x = self.root.winfo_rootx() + (self.root.winfo_width() - window.winfo_width()) // 2
         y = self.root.winfo_rooty() + (self.root.winfo_height() - window.winfo_height()) // 2
         window.geometry(f"+{max(0, x)}+{max(0, y)}")
+        window.deiconify()
+        window.lift()
         window.grab_set()
         window.focus_force()
+        window.after_idle(window.lift)
 
     def preview_palette_entry(self, name, variable):
         value = variable.get()
