@@ -390,12 +390,13 @@ class ClockTests(unittest.TestCase):
             app.open_palette_editor()
             root.update()
             dialog = app.palette_window
-            self.assertTrue(dialog.attributes("-topmost"))
+            self.assertIs(dialog.master, root)
+            self.assertEqual(dialog.place_info()["anchor"], "center")
             self.assertEqual(set(app.palette_entries), set(clock.DEFAULT_COLORS))
-            with mock.patch.object(
-                clock.colorchooser, "askcolor", return_value=((171, 205, 239), "#abcdef")
-            ):
-                app.choose_palette_color("accent", app.palette_entries["accent"])
+            app.select_palette_color("accent")
+            for channel, component in (("Red", 171), ("Green", 205), ("Blue", 239)):
+                app.palette_rgb_vars[channel].set(component)
+            app.update_palette_from_rgb()
             root.update_idletasks()
             self.assertEqual(app.text.tag_cget("time", "foreground"), "#ABCDEF")
             app.apply_palette_color("background", "#FFFFFF")

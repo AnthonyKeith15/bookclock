@@ -17,7 +17,6 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import colorchooser
 from tkinter import font as tkfont
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -329,6 +328,9 @@ class LiteratureClock:
         self.palette_status = None
         self.palette_entries = {}
         self.palette_swatches = {}
+        self.palette_selected_color = None
+        self.palette_rgb_vars = {}
+        self.setting_palette_rgb = False
         root.title("Literature Clock")
         x = max(0, (root.winfo_screenwidth() - 1024) // 2)
         y = max(0, (root.winfo_screenheight() - 600) // 2)
@@ -495,21 +497,20 @@ class LiteratureClock:
         if self.palette_window and self.palette_window.winfo_exists():
             self.palette_window.lift()
             return
-        window = tk.Toplevel(self.root)
+        window = tk.Frame(
+            self.root, bg=self.colors["background"], borderwidth=2, relief="ridge",
+        )
         self.palette_window = window
-        window.title("Clock colors")
-        window.configure(bg=self.colors["background"])
-        window.resizable(False, False)
-        window.transient(self.root)
-        window.attributes("-topmost", True)
-        window.protocol("WM_DELETE_WINDOW", self.close_palette_editor)
-        window.bind("<Escape>", lambda _event: self.close_palette_editor())
+        window.bind("<Escape>", self.close_palette_editor)
+        window.bind("<KeyPress-q>", lambda _event: "break")
+        window.bind("<KeyPress-Q>", lambda _event: "break")
+        window.bind("<space>", lambda _event: "break")
 
         tk.Label(
             window,
             text="Choose a color or enter a hex value (#RRGGBB). Changes preview immediately.",
             bg=self.colors["background"], fg=self.colors["foreground"],
-            font=self.footer_font, wraplength=420, justify="left",
+            font=self.footer_font, wraplength=480, justify="left",
         ).pack(fill="x", padx=16, pady=(16, 10))
         self.palette_status = tk.Label(
             window, text="", bg=self.colors["background"], fg=self.colors["muted"],
@@ -555,11 +556,39 @@ class LiteratureClock:
             self.palette_entries[key] = value
             self.palette_swatches[key] = swatch
             tk.Button(
-                row, text="Choose...", font=self.footer_font,
-                command=lambda name=key, variable=value: self.choose_palette_color(
-                    name, variable
-                ),
+                row, text="Adjust", font=self.footer_font,
+                command=lambda name=key: self.select_palette_color(name),
             ).pack(side="left")
+
+        picker = tk.LabelFrame(
+            window, text="Live color picker", bg=self.colors["background"],
+            fg=self.colors["foreground"], font=self.footer_font,
+        )
+        picker.pack(fill="x", padx=16, pady=(10, 0))
+        self.palette_picker_title = tk.Label(
+            picker, text="", bg=self.colors["background"],
+            fg=self.colors["foreground"], font=self.footer_font,
+        )
+        self.palette_picker_title.pack(anchor="w", padx=8, pady=(6, 0))
+        self.palette_rgb_vars = {
+            channel: tk.IntVar(master=window, value=0)
+            for channel in ("Red", "Green", "Blue")
+        }
+        self.setting_palette_rgb = False
+        for channel, variable in self.palette_rgb_vars.items():
+            row = tk.Frame(picker, bg=self.colors["background"])
+            row.pack(fill="x", padx=8)
+            tk.Label(
+                row, text=channel, width=7, anchor="w",
+                bg=self.colors["background"], fg=self.colors["foreground"],
+                font=self.footer_font,
+            ).pack(side="left")
+            tk.Scale(
+                row, from_=0, to=255, orient="horizontal", showvalue=True,
+                variable=variable, command=self.update_palette_from_rgb,
+                length=380, highlightthickness=0, bg=self.colors["background"],
+                fg=self.colors["foreground"], troughcolor=self.colors["muted"],
+            ).pack(side="left", fill="x", expand=True)
 
         actions = tk.Frame(window, bg=self.colors["background"])
         actions.pack(fill="x", padx=16, pady=(12, 16))
@@ -571,32 +600,42 @@ class LiteratureClock:
             actions, text="Done", font=self.footer_font,
             command=self.close_palette_editor,
         ).pack(side="right")
-        window.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - window.winfo_width()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - window.winfo_height()) // 2
-        window.geometry(f"+{max(0, x)}+{max(0, y)}")
-        window.deiconify()
+        window.place(relx=0.5, rely=0.5, anchor="center")
         window.lift()
-        window.grab_set()
         window.focus_force()
-        window.after_idle(window.lift)
+        self.select_palette_color("background")
+
+    def select_palette_color(self, name):
+        self.palette_selected_color = name
+        self.palette_picker_title.configure(
+            text=f"Adjust {name.replace('_', ' ')}"
+        )
+        value = self.colors[name].lstrip("#")
+        self.setting_palette_rgb = True
+        try:
+            for index, channel in enumerate(("Red", "Green", "Blue")):
+                self.palette_rgb_vars[channel].set(int(value[index * 2:index * 2 + 2], 16))
+        finally:
+            self.setting_palette_rgb = False
+
+    def update_palette_from_rgb(self, _value=None):
+        if self.setting_palette_rgb or not self.palette_selected_color:
+            return
+        value = "#{:02X}{:02X}{:02X}".format(
+            *(self.palette_rgb_vars[channel].get() for channel in ("Red", "Green", "Blue"))
+        )
+        self.palette_entries[self.palette_selected_color].set(value)
 
     def preview_palette_entry(self, name, variable):
         value = variable.get()
         if HEX_COLOR.fullmatch(value):
             self.apply_palette_color(name, value)
+            if name == self.palette_selected_color:
+                self.select_palette_color(name)
 
     def validate_palette_entry(self, name, variable):
         if not HEX_COLOR.fullmatch(variable.get()):
             variable.set(self.colors[name])
-
-    def choose_palette_color(self, name, variable):
-        _rgb, value = colorchooser.askcolor(
-            color=self.colors[name], parent=self.palette_window,
-            title=f"Choose {name.replace('_', ' ')}",
-        )
-        if value and HEX_COLOR.fullmatch(value):
-            variable.set(value.upper())
 
     def apply_palette_color(self, name, value):
         if name not in DEFAULT_COLORS or not HEX_COLOR.fullmatch(value):
@@ -640,6 +679,10 @@ class LiteratureClock:
         self.palette_status = None
         self.palette_entries = {}
         self.palette_swatches = {}
+        self.palette_selected_color = None
+        self.palette_rgb_vars = {}
+        self.setting_palette_rgb = False
+        return "break"
 
     def tick(self):
         now = datetime.now()
