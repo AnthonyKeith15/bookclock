@@ -96,6 +96,7 @@ class SetupTests(unittest.TestCase):
             (root / "clock.py").touch()
             (root / "fonts" / "LibreBaskerville-Regular.ttf").touch()
             (root / "fonts" / "LibreBaskerville-Bold.ttf").touch()
+            (root / "fonts" / "fa-solid-900.ttf").write_bytes(b"font data")
             (root / "litclock.service").write_text(
                 "[Service]\nExecStart=/usr/bin/python3 /home/pi/book_clock/clock.py --fullscreen\n",
                 encoding="utf-8",
@@ -121,11 +122,19 @@ class SetupTests(unittest.TestCase):
             desktop = (config / "autostart" / "litclock.desktop").read_text(encoding="utf-8")
             launcher_path = Path(directory) / "Desktop" / "litclock.desktop"
             launcher = launcher_path.read_text(encoding="utf-8")
+            installed_icon_font = (
+                Path(directory) / ".local" / "share" / "fonts" / "fa-solid-900.ttf"
+            )
             self.assertIn(setup_pi.systemd_argument(str(root / "clock.py")), unit)
             self.assertIn(setup_pi.desktop_argument(str(root / "setup_pi.py")), desktop)
             self.assertIn(setup_pi.desktop_argument(str(root / "setup_pi.py")), launcher)
             self.assertIn("--session-start", launcher)
             self.assertTrue(launcher_path.exists())
+            self.assertEqual(installed_icon_font.read_bytes(), b"font data")
+            self.assertIn(
+                mock.call("fc-cache", "-f", str(installed_icon_font.parent)),
+                run.call_args_list,
+            )
             self.assertIn(mock.call("sudo", "loginctl", "enable-linger", "clockuser"), run.call_args_list)
             self.assertFalse(any("start" in call.args for call in run.call_args_list))
 

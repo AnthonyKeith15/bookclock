@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import colorchooser
 from tkinter import font as tkfont
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -34,11 +35,34 @@ TEMP_UNIT = "fahrenheit"
 WEATHER_CACHE_FILE = ROOT / "weather_cache.json"
 WEATHER_REFRESH_MS = 45 * 60 * 1000
 WEATHER_TIMEOUT_SECONDS = 5
+COLOR_HOLD_MS = 3000
 BREAKS = re.compile(r"<br\s*/?\s*>", re.IGNORECASE)
+HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}\Z")
 BACKGROUND = "#EFE9D8"
 FOREGROUND = "#2B2623"
 ACCENT = "#C23B6B"
 MUTED = "#6E655F"
+DEFAULT_COLORS = {
+    "background": BACKGROUND,
+    "foreground": FOREGROUND,
+    "accent": ACCENT,
+    "muted": MUTED,
+}
+
+
+def color_config_path():
+    if sys.platform == "win32":
+        config_home = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    else:
+        value = os.environ.get("XDG_CONFIG_HOME")
+        config_home = (
+            Path(value) if value and Path(value).is_absolute()
+            else Path.home() / ".config"
+        )
+    return config_home / "literature-clock" / "colors.json"
+
+
+COLOR_CONFIG_FILE = color_config_path()
 WEATHER_GLYPHS = {
     0: ("\uf185", "\uf186", "Clear"),
     1: ("\uf6c4", "\uf6c3", "Partly cloudy"),
@@ -69,6 +93,31 @@ WEATHER_GLYPHS = {
     96: ("\uf76c", "\uf76c", "Thunderstorm"),
     99: ("\uf76c", "\uf76c", "Thunderstorm"),
 }
+
+
+def load_palette(path=None):
+    path = path or COLOR_CONFIG_FILE
+    try:
+        with path.open(encoding="utf-8") as source:
+            colors = json.load(source)
+    except FileNotFoundError:
+        return DEFAULT_COLORS.copy()
+    except (OSError, ValueError, TypeError) as error:
+        logging.warning("Cannot load color settings from %s: %s", path, error)
+        return DEFAULT_COLORS.copy()
+    if not isinstance(colors, dict) or any(
+        not isinstance(colors.get(name), str) or not HEX_COLOR.fullmatch(colors[name])
+        for name in DEFAULT_COLORS
+    ):
+        logging.warning("Invalid color settings in %s; using the default palette", path)
+        return DEFAULT_COLORS.copy()
+    return {name: colors[name].upper() for name in DEFAULT_COLORS}
+
+
+def save_palette(colors, path=None):
+    path = path or COLOR_CONFIG_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(colors, indent=2) + "\n", encoding="utf-8")
 
 
 def _register_private_font(path):
@@ -189,8 +238,8 @@ def load_fonts():
     if ICON_FONT_FILE.is_file():
         try:
             _register_private_font(ICON_FONT_FILE)
-        except OSError:
-            pass
+        except OSError as error:
+            logging.warning("Could not register optional Font Awesome font: %s", error)
 
 
 def clean_text(text):
@@ -236,12 +285,19 @@ class LiteratureClock:
         self.quotes = []
         self.index = 0
         self.tap_times = []
+        self.colors = load_palette()
+        self.press_after_id = None
+        self.long_press_active = False
+        self.palette_window = None
+        self.palette_status = None
+        self.palette_entries = {}
+        self.palette_swatches = {}
         root.title("Literature Clock")
         x = max(0, (root.winfo_screenwidth() - 1024) // 2)
         y = max(0, (root.winfo_screenheight() - 600) // 2)
         root.geometry(f"1024x600+{x}+{y}")
         root.resizable(False, False)
-        root.configure(bg=BACKGROUND, cursor="none" if fullscreen else "")
+        root.configure(bg=self.colors["background"], cursor="none" if fullscreen else "")
         if fullscreen:
             root.overrideredirect(True)
             root.after_idle(root.focus_force)
@@ -259,43 +315,52 @@ class LiteratureClock:
         )
         self.footer_font = tkfont.Font(root=root, family=footer_family, size=13)
         self.text = tk.Text(
-            root, wrap="word", bg=BACKGROUND, fg=FOREGROUND, font=self.body_font,
+            root, wrap="word", bg=self.colors["background"], fg=self.colors["foreground"],
+            font=self.body_font,
             borderwidth=0, highlightthickness=0, padx=0, pady=0,
             spacing2=13, spacing3=18,
             insertwidth=0, takefocus=False, cursor="none" if fullscreen else "arrow",
         )
-        self.text.tag_configure("time", foreground=ACCENT, font=self.highlight_font)
+        self.text.tag_configure(
+            "time", foreground=self.colors["accent"], font=self.highlight_font
+        )
         self.text.place(x=48, y=48, width=928, height=440)
         self.footer = tk.Label(
-            root, bg=BACKGROUND, fg=MUTED, font=self.footer_font, anchor="w",
+            root, bg=self.colors["background"], fg=self.colors["muted"],
+            font=self.footer_font, anchor="w",
             justify="left", wraplength=928,
         )
         self.footer.place(x=48, y=505, width=928, height=65)
         self.weather_results = queue.Queue()
         self.weather_icon_font = None
-        self.weather_widget = tk.Frame(root, bg=BACKGROUND, borderwidth=0, takefocus=False)
+        self.weather_widget = tk.Frame(
+            root, bg=self.colors["background"], borderwidth=0, takefocus=False
+        )
         icon_families = {family.casefold(): family for family in tkfont.families(root)}
         icon_family = icon_families.get("font awesome 6 free solid")
         if icon_family:
             self.weather_icon_font = tkfont.Font(root=root, family=icon_family, size=21)
+        else:
+            logging.warning("Font Awesome is unavailable; weather will use text labels")
         self.weather_fallback_font = tkfont.Font(root=root, family=footer_family, size=17)
         self.weather_temperature_font = tkfont.Font(root=root, family=quote_family, size=20)
         self.weather_icon_label = tk.Label(
-            self.weather_widget, bg=BACKGROUND, fg=MUTED,
+            self.weather_widget, bg=self.colors["background"], fg=self.colors["muted"],
             font=self.weather_fallback_font, borderwidth=0,
         )
         self.weather_icon_label.pack(side="left", padx=(0, 7))
         self.weather_temperature_label = tk.Label(
-            self.weather_widget, bg=BACKGROUND, fg=MUTED,
+            self.weather_widget, bg=self.colors["background"], fg=self.colors["muted"],
             font=self.weather_temperature_font, borderwidth=0,
         )
         self.weather_temperature_label.pack(side="left")
         self.weather_low_label = tk.Label(
-            self.weather_widget, bg=BACKGROUND, fg=MUTED,
+            self.weather_widget, bg=self.colors["background"], fg=self.colors["muted"],
             font=self.weather_temperature_font, borderwidth=0,
         )
         self.weather_widget.place_forget()
-        root.bind("<Button-1>", self.handle_tap)
+        root.bind("<ButtonPress-1>", self.begin_press)
+        root.bind("<ButtonRelease-1>", self.end_press)
         root.bind("<space>", self.next_quote)
         root.bind("<Escape>", self.close)
         root.bind("<KeyPress-q>", self.close)
@@ -365,6 +430,172 @@ class LiteratureClock:
             relx=1.0, rely=1.0, anchor="se", x=-48,
             y=footer_text_bottom - self.root.winfo_height(),
         )
+
+    def begin_press(self, event=None):
+        if self.palette_window and self.palette_window.winfo_exists():
+            return
+        self.long_press_active = False
+        self.press_after_id = self.root.after(COLOR_HOLD_MS, self.on_long_press)
+
+    def on_long_press(self):
+        self.press_after_id = None
+        self.long_press_active = True
+        self.open_palette_editor()
+
+    def end_press(self, event=None):
+        if self.long_press_active:
+            self.long_press_active = False
+            return
+        if self.press_after_id is not None:
+            self.root.after_cancel(self.press_after_id)
+            self.press_after_id = None
+            self.handle_tap(event)
+
+    def open_palette_editor(self):
+        if self.palette_window and self.palette_window.winfo_exists():
+            self.palette_window.lift()
+            return
+        window = tk.Toplevel(self.root)
+        self.palette_window = window
+        window.title("Clock colors")
+        window.configure(bg=self.colors["background"])
+        window.resizable(False, False)
+        window.transient(self.root)
+        window.protocol("WM_DELETE_WINDOW", self.close_palette_editor)
+        window.bind("<Escape>", lambda _event: self.close_palette_editor())
+
+        tk.Label(
+            window,
+            text="Choose a color or enter a hex value (#RRGGBB). Changes preview immediately.",
+            bg=self.colors["background"], fg=self.colors["foreground"],
+            font=self.footer_font, wraplength=420, justify="left",
+        ).pack(fill="x", padx=16, pady=(16, 10))
+        self.palette_status = tk.Label(
+            window, text="", bg=self.colors["background"], fg=self.colors["muted"],
+            font=self.footer_font, anchor="w",
+        )
+        self.palette_status.pack(fill="x", padx=16, pady=(0, 8))
+        self.palette_entries = {}
+        self.palette_swatches = {}
+        for key, label in (
+            ("background", "Paper background"),
+            ("foreground", "Quote text"),
+            ("accent", "Time highlight"),
+            ("muted", "Metadata and weather"),
+        ):
+            row = tk.Frame(window, bg=self.colors["background"])
+            row.pack(fill="x", padx=16, pady=4)
+            tk.Label(
+                row, text=label, width=20, anchor="w",
+                bg=self.colors["background"], fg=self.colors["foreground"],
+                font=self.footer_font,
+            ).pack(side="left")
+            value = tk.StringVar(master=window, value=self.colors[key])
+            entry = tk.Entry(
+                row, textvariable=value, width=10, font=self.footer_font,
+                bg=self.colors["background"], fg=self.colors["foreground"],
+                insertbackground=self.colors["foreground"],
+            )
+            entry.pack(side="left", padx=(0, 8))
+            entry.bind(
+                "<FocusOut>",
+                lambda _event, name=key, variable=value: self.validate_palette_entry(
+                    name, variable
+                ),
+            )
+            value.trace_add(
+                "write",
+                lambda *_args, name=key, variable=value: self.preview_palette_entry(
+                    name, variable
+                ),
+            )
+            swatch = tk.Label(row, text="   ", bg=self.colors[key], relief="sunken")
+            swatch.pack(side="left", padx=(0, 8))
+            self.palette_entries[key] = value
+            self.palette_swatches[key] = swatch
+            tk.Button(
+                row, text="Choose...", font=self.footer_font,
+                command=lambda name=key, variable=value: self.choose_palette_color(
+                    name, variable
+                ),
+            ).pack(side="left")
+
+        actions = tk.Frame(window, bg=self.colors["background"])
+        actions.pack(fill="x", padx=16, pady=(12, 16))
+        tk.Button(
+            actions, text="Restore defaults", font=self.footer_font,
+            command=self.restore_palette_defaults,
+        ).pack(side="left")
+        tk.Button(
+            actions, text="Done", font=self.footer_font,
+            command=self.close_palette_editor,
+        ).pack(side="right")
+        window.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - window.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - window.winfo_height()) // 2
+        window.geometry(f"+{max(0, x)}+{max(0, y)}")
+        window.grab_set()
+        window.focus_force()
+
+    def preview_palette_entry(self, name, variable):
+        value = variable.get()
+        if HEX_COLOR.fullmatch(value):
+            self.apply_palette_color(name, value)
+
+    def validate_palette_entry(self, name, variable):
+        if not HEX_COLOR.fullmatch(variable.get()):
+            variable.set(self.colors[name])
+
+    def choose_palette_color(self, name, variable):
+        _rgb, value = colorchooser.askcolor(
+            color=self.colors[name], parent=self.palette_window,
+            title=f"Choose {name.replace('_', ' ')}",
+        )
+        if value and HEX_COLOR.fullmatch(value):
+            variable.set(value.upper())
+
+    def apply_palette_color(self, name, value):
+        if name not in DEFAULT_COLORS or not HEX_COLOR.fullmatch(value):
+            raise ValueError("Colors must be six-digit hexadecimal values")
+        self.colors[name] = value.upper()
+        background = self.colors["background"]
+        muted = self.colors["muted"]
+        self.root.configure(bg=background)
+        self.text.configure(bg=background, fg=self.colors["foreground"])
+        self.text.tag_configure("time", foreground=self.colors["accent"])
+        self.footer.configure(bg=background, fg=muted)
+        self.weather_widget.configure(bg=background)
+        for label in (
+            self.weather_icon_label,
+            self.weather_temperature_label,
+            self.weather_low_label,
+        ):
+            label.configure(bg=background, fg=muted)
+        swatch = self.palette_swatches.get(name)
+        if swatch:
+            swatch.configure(bg=self.colors[name])
+        try:
+            save_palette(self.colors)
+        except OSError as error:
+            logging.error("Could not save color settings: %s", error)
+            if self.palette_status and self.palette_status.winfo_exists():
+                self.palette_status.configure(text="Preview active, but settings could not be saved.")
+        else:
+            if self.palette_status and self.palette_status.winfo_exists():
+                self.palette_status.configure(text="Color saved.")
+
+    def restore_palette_defaults(self):
+        for name, value in DEFAULT_COLORS.items():
+            self.palette_entries[name].set(value)
+        self.palette_status.configure(text="Default palette restored.")
+
+    def close_palette_editor(self):
+        if self.palette_window and self.palette_window.winfo_exists():
+            self.palette_window.destroy()
+        self.palette_window = None
+        self.palette_status = None
+        self.palette_entries = {}
+        self.palette_swatches = {}
 
     def tick(self):
         now = datetime.now()

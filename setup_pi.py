@@ -74,6 +74,22 @@ def launcher_content():
     )
 
 
+def install_icon_font(source, destination):
+    if not source.is_file():
+        print(
+            f"Font Awesome file not found at {source}; weather icons will use text labels.",
+            flush=True,
+        )
+        return False
+    if destination.is_symlink():
+        raise RuntimeError(f"Refusing to overwrite symbolic link: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination)
+    run("fc-cache", "-f", str(destination.parent))
+    print(f"Installed Font Awesome for this user: {destination}", flush=True)
+    return True
+
+
 def start_session(restart=False):
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         raise RuntimeError("No graphical display found; log in to the desktop before starting the clock")
@@ -135,13 +151,20 @@ def install():
     unit = config / "systemd" / "user" / "litclock.service"
     desktop = config / "autostart" / "litclock.desktop"
     launcher = Path.home() / "Desktop" / "litclock.desktop"
-    for path in (unit, desktop, launcher):
+    icon_font = ROOT / "fonts" / "fa-solid-900.ttf"
+    installed_icon_font = Path.home() / ".local" / "share" / "fonts" / icon_font.name
+    files_to_create = [unit, desktop, launcher]
+    if icon_font.is_file():
+        files_to_create.append(installed_icon_font)
+    else:
+        print(f"Font Awesome file not found at {icon_font}; weather icons will use text labels.")
+    for path in files_to_create:
         if path.is_symlink():
             raise RuntimeError(f"Refusing to overwrite symbolic link: {path}")
     print(f"This will install Python/Tk and Fontconfig and configure startup for {pwd.getpwuid(os.getuid()).pw_name}.")
     print(
         "These files will be created or replaced:\n"
-        f"  {unit}\n  {desktop}\n  {launcher}",
+        + "\n".join(f"  {path}" for path in files_to_create),
         flush=True,
     )
     if not ask("Continue?"):
@@ -150,6 +173,8 @@ def install():
 
     run("sudo", "apt-get", "update")
     run("sudo", "apt-get", "install", "-y", "python3", "python3-tk", "fontconfig", "libfontconfig1")
+    if icon_font.is_file():
+        install_icon_font(icon_font, installed_icon_font)
     run("/usr/bin/python3", "-c",
         "import sys; sys.path.insert(0, sys.argv[1]); import tkinter; import clock; clock.load_fonts()",
         str(ROOT))

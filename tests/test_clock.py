@@ -238,7 +238,8 @@ class ClockTests(unittest.TestCase):
         with mock.patch.object(clock, "datetime") as current, \
              mock.patch.object(clock, "load_quotes", return_value=entries) as load, \
              mock.patch.object(clock.random, "randrange", return_value=0), \
-             mock.patch.object(root, "after") as after:
+             mock.patch.object(root, "after") as after, \
+             mock.patch.object(root, "after_cancel"):
             current.now.return_value = first
             app = clock.LiteratureClock(root)
             root.update()
@@ -297,7 +298,8 @@ class ClockTests(unittest.TestCase):
             self.assertEqual(app.highlight_font.cget("size"), 30)
             self.assertEqual([widget.cget("text") for widget in root.winfo_children()
                               if isinstance(widget, tk.Label)], ["Title  \u2022  Author"])
-            root.event_generate("<Button-1>", x=10, y=10)
+            root.event_generate("<ButtonPress-1>", x=10, y=10)
+            root.event_generate("<ButtonRelease-1>", x=10, y=10)
             root.update()
             self.assertEqual(app.index, 1)
             self.assertEqual(app.footer.cget("text"), "Book  \u2022  Writer")
@@ -347,7 +349,66 @@ class ClockTests(unittest.TestCase):
             now.return_value = 12.8
             with mock.patch.object(root, "destroy") as destroy:
                 root.event_generate("<ButtonPress-1>", x=10, y=10)
+                root.event_generate("<ButtonRelease-1>", x=10, y=10)
                 destroy.assert_called_once_with()
+
+    def test_long_press_opens_palette_without_cycling_quote(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        self.addCleanup(root.destroy)
+        with mock.patch.object(clock, "load_quotes", return_value=[
+            quote("One ", "noon", "."), quote("Two ", "noon", "."),
+        ]), mock.patch.object(clock.random, "randrange", return_value=0):
+            app = clock.LiteratureClock(root)
+            root.update()
+            with mock.patch.object(root, "after", return_value="hold-timer") as after, \
+                 mock.patch.object(root, "after_cancel") as after_cancel, \
+                 mock.patch.object(app, "open_palette_editor") as open_editor:
+                app.begin_press()
+                after.assert_called_once_with(clock.COLOR_HOLD_MS, app.on_long_press)
+                app.on_long_press()
+                app.end_press()
+                open_editor.assert_called_once_with()
+                after_cancel.assert_not_called()
+                self.assertEqual(app.index, 0)
+
+    def test_palette_editor_previews_and_persists_all_colors(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        self.addCleanup(root.destroy)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(clock, "COLOR_CONFIG_FILE", Path(directory) / "colors.json"), \
+             mock.patch.object(clock, "load_quotes", return_value=[quote("A ", "noon", ".")]):
+            app = clock.LiteratureClock(root)
+            root.update()
+            app.open_palette_editor()
+            root.update()
+            self.assertEqual(set(app.palette_entries), set(clock.DEFAULT_COLORS))
+            with mock.patch.object(
+                clock.colorchooser, "askcolor", return_value=((171, 205, 239), "#abcdef")
+            ):
+                app.choose_palette_color("accent", app.palette_entries["accent"])
+            root.update_idletasks()
+            self.assertEqual(app.text.tag_cget("time", "foreground"), "#ABCDEF")
+            app.apply_palette_color("background", "#FFFFFF")
+            app.apply_palette_color("foreground", "#112233")
+            app.apply_palette_color("muted", "#445566")
+            self.assertEqual(root.cget("bg"), "#FFFFFF")
+            self.assertEqual(app.text.cget("bg"), "#FFFFFF")
+            self.assertEqual(app.text.cget("fg"), "#112233")
+            self.assertEqual(app.footer.cget("fg"), "#445566")
+            self.assertEqual(app.weather_temperature_label.cget("fg"), "#445566")
+            self.assertEqual(clock.load_palette(), {
+                "background": "#FFFFFF",
+                "foreground": "#112233",
+                "accent": "#ABCDEF",
+                "muted": "#445566",
+            })
+            app.close_palette_editor()
 
     def test_many_paragraphs_fit_with_requested_spacing(self):
         try:

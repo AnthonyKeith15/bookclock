@@ -16,6 +16,9 @@ widget, and a Raspberry Pi installer.
 - **Reading-focused display:** fixed 1024 × 600 layout, e-reader-inspired
   palette, Libre Baskerville typography, and automatic text sizing for long
   passages.
+- **Touch customization:** hold the display for three seconds to open a
+  four-color editor with hex fields and a color picker. Changes preview
+  immediately and are saved for the next launch.
 - **Optional weather:** current temperature, daily low, and condition icon
   from Open-Meteo. Fetches run in a background thread, refresh every 45
   minutes, and use a local cache when offline.
@@ -39,6 +42,7 @@ show normal window decorations.
 | Action | Result |
 | --- | --- |
 | Click, tap, or press Space | Show another quote for this minute |
+| Hold the display for 3 seconds | Open the color editor |
 | Triple-tap quickly | Exit the clock |
 | Press Escape or Q | Exit the clock |
 
@@ -54,8 +58,9 @@ key. Network failures are handled without blocking the clock: the last
 successful reading is cached in the ignored `weather_cache.json` file; if no
 cache exists yet, the widget stays hidden until a fetch succeeds.
 
-Font Awesome Free Solid 6.7.2 supplies the condition icons. If its icon is not
-available on Raspberry Pi OS, install the bundled font for the current user:
+Font Awesome Free Solid 6.7.2 supplies the condition icons. The Raspberry Pi
+installer copies it to the current user's font directory and refreshes the
+Fontconfig cache. To install or refresh it manually:
 
 ```sh
 mkdir -p ~/.local/share/fonts
@@ -84,6 +89,8 @@ connection, `sudo`, and a Debian-based system with systemd. It creates:
 - A desktop autostart entry.
 - `~/Desktop/litclock.desktop`, an executable launcher for starting the clock
   again after closing it.
+- The bundled Font Awesome font in `~/.local/share/fonts`, with the font cache
+  refreshed so the weather icon is available to Tkinter.
 
 The installer starts the clock immediately when run from a desktop session.
 Otherwise, it starts at the next desktop login. Re-run it if you move the
