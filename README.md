@@ -89,7 +89,7 @@ The installer starts the clock immediately when run from a desktop session.
 Otherwise, it starts at the next desktop login. Re-run it if you move the
 checkout so the service and launcher point to the new location. The installer
 can also open `raspi-config` to help configure desktop auto-login and disable
-screen blanking.
+screen blanking, then asks you to confirm both settings before continuing.
 
 To start the service again from a terminal in the graphical session:
 

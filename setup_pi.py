@@ -79,12 +79,39 @@ def start_session(restart=False):
         raise RuntimeError("No graphical display found; log in to the desktop before starting the clock")
     variables = [name for name in DISPLAY_VARIABLES if os.environ.get(name)]
     run("systemctl", "--user", "import-environment", *variables)
-    run("systemctl", "--user", "reset-failed", "litclock.service")
+    state = subprocess.run(
+        [
+            "systemctl", "--user", "show", "--property=ActiveState", "--value",
+            "litclock.service",
+        ],
+        check=True, text=True, capture_output=True,
+    ).stdout.strip()
+    if state == "failed":
+        run("systemctl", "--user", "reset-failed", "litclock.service")
     run("systemctl", "--user", "restart" if restart else "start", "litclock.service")
 
 
 def ask(prompt):
     return input(f"{prompt} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def configure_display_settings():
+    if not shutil.which("raspi-config"):
+        print(
+            "raspi-config was not found. Configure desktop auto-login and disable "
+            "screen blanking manually."
+        )
+        return
+    if ask("Open raspi-config to configure desktop auto-login and disable screen blanking?"):
+        print("Use System Options for desktop auto-login and Display Options for screen blanking.", flush=True)
+        run("sudo", "raspi-config")
+    if ask("Confirm desktop auto-login is enabled and screen blanking is disabled?"):
+        print("Display settings confirmed.")
+    else:
+        print(
+            "Display settings not confirmed. Configure them in raspi-config before "
+            "relying on automatic startup."
+        )
 
 
 def install():
@@ -145,11 +172,7 @@ def install():
     elif enabled.returncode not in (1, 4):
         raise RuntimeError(f"Could not check the existing service: {enabled.stderr.strip()}")
 
-    if shutil.which("raspi-config") and ask(
-        "Open raspi-config to configure desktop auto-login and disable screen blanking?"
-    ):
-        print("Use System Options for desktop auto-login and Display Options for screen blanking.", flush=True)
-        run("sudo", "raspi-config")
+    configure_display_settings()
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         start_session(restart=True)
         print("Clock started. Triple-tap, Escape, or Q closes it.")

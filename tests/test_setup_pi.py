@@ -35,13 +35,57 @@ class SetupTests(unittest.TestCase):
                 setup_pi.start_session()
             run.assert_not_called()
         environment = {"DISPLAY": ":0", "XAUTHORITY": "/tmp/auth"}
-        with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(setup_pi, "run") as run:
+        with mock.patch.dict(os.environ, environment, clear=True), \
+             mock.patch.object(setup_pi, "run") as run, \
+             mock.patch.object(
+                 setup_pi.subprocess, "run", return_value=SimpleNamespace(stdout="inactive")
+             ) as show:
             setup_pi.start_session(restart=True)
             self.assertEqual(run.call_args_list, [
                 mock.call("systemctl", "--user", "import-environment", "DISPLAY", "XAUTHORITY"),
-                mock.call("systemctl", "--user", "reset-failed", "litclock.service"),
                 mock.call("systemctl", "--user", "restart", "litclock.service"),
             ])
+            show.assert_called_once_with(
+                [
+                    "systemctl", "--user", "show", "--property=ActiveState", "--value",
+                    "litclock.service",
+                ],
+                check=True, text=True, capture_output=True,
+            )
+
+    def test_start_session_resets_failure_only_when_service_failed(self):
+        environment = {"DISPLAY": ":0"}
+        with mock.patch.dict(os.environ, environment, clear=True), \
+             mock.patch.object(setup_pi, "run") as run, \
+             mock.patch.object(
+                 setup_pi.subprocess, "run", return_value=SimpleNamespace(stdout="failed")
+             ):
+            setup_pi.start_session()
+        self.assertEqual(run.call_args_list, [
+            mock.call("systemctl", "--user", "import-environment", "DISPLAY"),
+            mock.call("systemctl", "--user", "reset-failed", "litclock.service"),
+            mock.call("systemctl", "--user", "start", "litclock.service"),
+        ])
+
+    def test_display_settings_prompt_confirms_configuration_after_raspi_config(self):
+        output = io.StringIO()
+        with mock.patch.object(setup_pi.shutil, "which", return_value="raspi-config"), \
+             mock.patch.object(setup_pi, "ask", side_effect=[True, True]) as ask, \
+             mock.patch.object(setup_pi, "run") as run, \
+             contextlib.redirect_stdout(output):
+            setup_pi.configure_display_settings()
+        self.assertEqual(ask.call_count, 2)
+        run.assert_called_once_with("sudo", "raspi-config")
+        self.assertIn("Display settings confirmed.", output.getvalue())
+
+    def test_display_settings_warn_when_user_does_not_confirm(self):
+        output = io.StringIO()
+        with mock.patch.object(setup_pi.shutil, "which", return_value="raspi-config"), \
+             mock.patch.object(setup_pi, "ask", side_effect=[False, False]), \
+             mock.patch.object(setup_pi, "run"), \
+             contextlib.redirect_stdout(output):
+            setup_pi.configure_display_settings()
+        self.assertIn("Display settings not confirmed.", output.getvalue())
 
     def test_install_writes_startup_files_and_does_not_start_without_display(self):
         with tempfile.TemporaryDirectory() as directory:
